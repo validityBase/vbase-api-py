@@ -19,10 +19,11 @@ preserving the API operation's state-change semantics.
   `default_retrying()` factory returns a new controller with the default policy,
   and callers can use `Retrying.copy()` to override selected strategies.
 - Retryable HTTP statuses are configured separately on `VBaseAPIClient` because
-  Tenacity does not model HTTP responses. The client adds the corresponding
-  retry condition and `reraise=True` to a copy of the supplied controller, so
-  the caller's object is not modified and final request failures remain
-  `VBaseAPIError` instances.
+  Tenacity does not model HTTP responses. For retry-safe operations, the client
+  adds the corresponding retry condition and `reraise=True` to a copy of the
+  supplied controller and clears any `retry_error_callback`. The caller's
+  object is not modified, and final request failures remain `VBaseAPIError`
+  instances rather than being replaced by a callback result.
 
 ## Operation Safety
 

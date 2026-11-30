@@ -94,7 +94,7 @@ overridden separately with the `retry_status_codes` client argument. The client
 combines those HTTP retries with the supplied controller without modifying it.
 
 Stamp creation is retried when `idempotent=True` and `idempotency_window` is
-either non-positive (unlimited) or greater than ten seconds. Finite-window
-retries stop before the next delay would reach the window. Non-idempotent stamps
-are sent once. File uploads are retried only when the input is a path or a
-seekable stream.
+either non-positive (unlimited) or greater than ten seconds. When stamping a
+file, retries also require a path or seekable stream. Finite-window retries
+stop before the next delay would reach the window. Non-idempotent stamps are
+sent once. `upload_stamped_file` likewise retries only paths or seekable streams.
