@@ -9,21 +9,31 @@ Swagger: https://app.vbase.com/swagger/
 """
 
 import json
+import shutil
+import tempfile
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Dict, List, Optional, TypeVar, Union
-from urllib.parse import parse_qs, urlsplit
 
 import requests
+from requests.utils import guess_filename
 from tenacity import (
     Retrying,
-    retry_any,
-    retry_if_exception,
+    after_nothing,
+    before_nothing,
+    stop_after_attempt,
     stop_any,
     stop_before_delay,
 )
 
 from ._version import __version__
-from .retry import DEFAULT_RETRY_STATUS_CODES, default_retrying
+from .retry import (
+    DEFAULT_RETRY_STATUS_CODES,
+    default_retrying,
+    is_retryable_transport_error,
+)
 from .vbase_api_models import (
     AccountSettings,
     Collection,
@@ -34,6 +44,7 @@ from .vbase_api_models import (
 
 ResultType = TypeVar("ResultType")
 MINIMUM_STAMP_RETRY_WINDOW_SECONDS = 10.0
+MAX_RETRY_AFTER_SECONDS = 300
 
 
 class VBaseAPIError(Exception):
@@ -133,7 +144,12 @@ class VBaseAPIClient:
         """Decode a response, preserving the public client error contract."""
         try:
             response.raise_for_status()
-            return response.json()
+            try:
+                return response.json()
+            except ValueError as exc:
+                raise VBaseAPIError(
+                    "Invalid JSON response", response.status_code
+                ) from exc
         except requests.exceptions.HTTPError as e:
             retry_after = response.headers.get("Retry-After")
             try:
@@ -195,20 +211,49 @@ class VBaseAPIClient:
         *,
         retry_safe: bool,
         max_elapsed_seconds: Optional[float] = None,
+        preserve_receipt: bool = False,
+        allow_replay: bool = True,
     ) -> ResultType:
-        """Execute an operation with the configured linear retry policy."""
+        """Execute an operation with the configured retry policy."""
         try:
             if not retry_safe:
                 return operation()
 
+            def should_retry(retry_state: Any) -> bool:
+                if not allow_replay:
+                    return False
+                error = retry_state.outcome.exception()
+                if isinstance(error, VBaseAPIError):
+                    return error.status_code in self.retry_status_codes and not (
+                        preserve_receipt and error.commitment_receipt is not None
+                    )
+                return is_retryable_transport_error(error) and self.retrying.retry(
+                    retry_state
+                )
+
+            def wait_with_retry_after(retry_state: Any) -> float:
+                delay = (
+                    self.retrying.wait(retry_state)
+                    if self.retrying.wait is not None
+                    else 0.0
+                )
+                error = retry_state.outcome.exception()
+                if isinstance(error, VBaseAPIError) and error.retry_after:
+                    server_delay = self._parse_retry_after(error.retry_after)
+                    if server_delay is not None:
+                        if server_delay > MAX_RETRY_AFTER_SECONDS:
+                            raise error
+                        delay = max(delay, server_delay)
+                if max_elapsed_seconds is not None and (
+                    time.monotonic() - retry_state.start_time + delay
+                    >= max_elapsed_seconds
+                ):
+                    raise error
+                return delay
+
             retrying = self.retrying.copy(
-                retry=retry_any(
-                    self.retrying.retry,
-                    retry_if_exception(
-                        lambda error: isinstance(error, VBaseAPIError)
-                        and error.status_code in self.retry_status_codes
-                    ),
-                ),
+                retry=should_retry,
+                wait=wait_with_retry_after,
                 reraise=True,
                 retry_error_callback=None,
             )
@@ -222,6 +267,26 @@ class VBaseAPIClient:
             return retrying(operation)
         except requests.exceptions.RequestException as exc:
             raise VBaseAPIError(f"Request failed: {str(exc)}") from exc
+
+    @staticmethod
+    def _parse_retry_after(header: str) -> Optional[float]:
+        """Parse an HTTP delay-seconds or date without accepting float syntax."""
+        value = header.strip(" \t")
+        if value.isascii() and value.isdecimal():
+            digits = value.lstrip("0") or "0"
+            limit = str(MAX_RETRY_AFTER_SECONDS)
+            if len(digits) > len(limit) or (
+                len(digits) == len(limit) and digits > limit
+            ):
+                return float("inf")
+            return float(int(digits))
+        try:
+            retry_at = parsedate_to_datetime(value)
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
 
     def _request(
         self,
@@ -278,6 +343,40 @@ class VBaseAPIClient:
             file.seek(stream_position)
         return file, None
 
+    @staticmethod
+    def _snapshot_file(file: Union[str, Path, BinaryIO], position: int) -> BinaryIO:
+        """Capture replayable upload bytes once, spilling large files to disk."""
+        snapshot = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b")
+        try:
+            if isinstance(file, (str, Path)):
+                with open(file, "rb") as source:
+                    shutil.copyfileobj(source, snapshot)
+            else:
+                file.seek(position)
+                shutil.copyfileobj(file, snapshot)
+            snapshot.seek(0)
+            return snapshot
+        except BaseException:
+            snapshot.close()
+            raise
+
+    @staticmethod
+    def _upload_filename(file: Union[str, Path, BinaryIO]) -> Union[str, bytes]:
+        if isinstance(file, (str, Path)):
+            return Path(file).name
+        return guess_filename(file) or "file"
+
+    def _can_retry_upload(self) -> bool:
+        """Avoid snapshots only for an unmodified one-attempt controller."""
+        stop = self.retrying.stop
+        return not (
+            type(stop) is stop_after_attempt
+            and stop.max_attempt_number == 1
+            and self.retrying.before is before_nothing
+            and self.retrying.after is after_nothing
+            and self.retrying.before_sleep is None
+        )
+
     # ========================================================================
     # Collections API
     # ========================================================================
@@ -329,43 +428,6 @@ class VBaseAPIClient:
         data = self._handle_response(response)
         return [Collection.from_dict(item) for item in data], response
 
-    def _find_matching_collection(
-        self,
-        *,
-        name: str,
-        description: str,
-        cid: Optional[str],
-        is_pinned: bool,
-    ) -> Optional[Collection]:
-        """Find a collection matching a create request after an uncertain result."""
-        params: dict[str, Any] = {}
-        while True:
-            collections, response = self._get_collection_page(params)
-            for collection in collections:
-                if (
-                    collection.name == name
-                    and (cid is None or collection.cid.lower() == cid.lower())
-                    and collection.description == description
-                    and collection.is_pinned == is_pinned
-                ):
-                    return collection
-
-            next_link = response.links.get("next")
-            if next_link is None:
-                return None
-
-            # Use only the offset from the Link header. Keep the authenticated
-            # request on the configured collections endpoint.
-            try:
-                query = parse_qs(urlsplit(next_link["url"]).query)
-                (offset_value,) = query.get("offset", [])
-                next_offset = int(offset_value)
-            except (KeyError, ValueError) as exc:
-                raise VBaseAPIError("Invalid collection pagination link") from exc
-            if next_offset <= params.get("offset", 0):
-                raise VBaseAPIError("Collection pagination offset did not advance")
-            params = {"offset": next_offset}
-
     def create_collection(
         self, name: str, description: str, cid: str = None, is_pinned: bool = True
     ) -> Collection:
@@ -382,7 +444,9 @@ class VBaseAPIClient:
             Created Collection object
 
         Raises:
-            VBaseAPIError: If the request fails or collection already exists
+            VBaseAPIError: If the request fails or collection already exists.
+                An uncertain write is not automatically replayed because a
+                matching collection does not identify this request.
 
         Example:
             .. code-block:: python
@@ -402,39 +466,12 @@ class VBaseAPIClient:
             "is_pinned": is_pinned,
         }
 
-        request_attempts = 0
-
         def create_attempt() -> Collection:
-            nonlocal request_attempts
-
-            if request_attempts:
-                existing = self._find_matching_collection(
-                    name=name,
-                    description=description,
-                    cid=cid,
-                    is_pinned=is_pinned,
-                )
-                if existing is not None:
-                    return existing
-
-            request_attempts += 1
             response = self._request_once("POST", "collections", json=data)
             result = self._handle_response(response)
             return Collection.from_dict(result)
 
-        try:
-            return self._execute_with_retry(create_attempt, retry_safe=True)
-        except VBaseAPIError as exc:
-            if exc.status_code == 409 and request_attempts > 1:
-                existing = self._find_matching_collection(
-                    name=name,
-                    description=description,
-                    cid=cid,
-                    is_pinned=is_pinned,
-                )
-                if existing is not None:
-                    return existing
-            raise
+        return self._execute_with_retry(create_attempt, retry_safe=False)
 
     # ========================================================================
     # Stamps API
@@ -474,8 +511,10 @@ class VBaseAPIClient:
         Retries:
             Requests are retried only when ``idempotent`` is true, the
             idempotency window is non-positive (unlimited) or greater than ten
-            seconds, and any file input can be replayed. Finite-window retries
-            stop before the next delay would reach or exceed the window.
+            seconds, and any file input can be replayed. Replayable file bytes
+            are snapshotted once. A receipt-bearing error is not retried.
+            Finite-window retries stop before the next delay would reach or
+            exceed the window.
 
         Returns:
             StampCreatedResponse (201 status) or IdempotentStampResponse (200 status)
@@ -551,14 +590,32 @@ class VBaseAPIClient:
             and replayable_input
         )
 
+        upload_filename = self._upload_filename(file) if file else None
+        snapshot = (
+            self._snapshot_file(file, stream_position)
+            if file
+            and retry_safe
+            and stream_position is not None
+            and self._can_retry_upload()
+            else None
+        )
+
         def stamp_attempt() -> Union[StampCreatedResponse, IdempotentStampResponse]:
             files: Dict[str, Any] = {}
             opened_file = None
             try:
                 if file:
-                    files["file"], opened_file = self._prepare_file_upload(
-                        file, stream_position
-                    )
+                    if snapshot is not None:
+                        snapshot.seek(0)
+                        files["file"] = (
+                            upload_filename,
+                            snapshot,
+                            "application/octet-stream",
+                        )
+                    else:
+                        files["file"], opened_file = self._prepare_file_upload(
+                            file, stream_position
+                        )
 
                 response = self._request_once(
                     "POST",
@@ -575,11 +632,17 @@ class VBaseAPIClient:
                 if opened_file is not None:
                     opened_file.close()
 
-        return self._execute_with_retry(
-            stamp_attempt,
-            retry_safe=retry_safe,
-            max_elapsed_seconds=finite_retry_window,
-        )
+        try:
+            return self._execute_with_retry(
+                stamp_attempt,
+                retry_safe=retry_safe,
+                max_elapsed_seconds=finite_retry_window,
+                preserve_receipt=True,
+                allow_replay=file is None or snapshot is not None,
+            )
+        finally:
+            if snapshot is not None:
+                snapshot.close()
 
     def upload_stamped_file(
         self, collection_name: str, file: Union[str, Path, BinaryIO]
@@ -595,8 +658,8 @@ class VBaseAPIClient:
             file: Previously stamped file to be uploaded (path or file-like object)
 
         Retries:
-            Paths and seekable streams are replayed with the configured retry
-            policy. Non-seekable streams are sent once.
+            Paths and seekable streams are snapshotted once and replayed with
+            the configured retry policy. Non-seekable streams are sent once.
 
         Returns:
             StampCreatedResponse with commitment receipt and file object
@@ -617,13 +680,28 @@ class VBaseAPIClient:
         form_data = {"collection_name": collection_name}
 
         stream_position = self._get_stream_position(file)
+        retry_safe = stream_position is not None
+        upload_filename = self._upload_filename(file)
+        snapshot = (
+            self._snapshot_file(file, stream_position)
+            if retry_safe and self._can_retry_upload()
+            else None
+        )
 
         def upload_attempt() -> StampCreatedResponse:
             opened_file = None
             try:
-                prepared_file, opened_file = self._prepare_file_upload(
-                    file, stream_position
-                )
+                if snapshot is not None:
+                    snapshot.seek(0)
+                    prepared_file = (
+                        upload_filename,
+                        snapshot,
+                        "application/octet-stream",
+                    )
+                else:
+                    prepared_file, opened_file = self._prepare_file_upload(
+                        file, stream_position
+                    )
                 response = self._request_once(
                     "POST",
                     "stamps/upload-stamped-file",
@@ -636,10 +714,16 @@ class VBaseAPIClient:
                 if opened_file is not None:
                     opened_file.close()
 
-        return self._execute_with_retry(
-            upload_attempt,
-            retry_safe=stream_position is not None,
-        )
+        try:
+            return self._execute_with_retry(
+                upload_attempt,
+                retry_safe=retry_safe,
+                preserve_receipt=True,
+                allow_replay=snapshot is not None,
+            )
+        finally:
+            if snapshot is not None:
+                snapshot.close()
 
     def verify_stamps(
         self, cids: List[str], filter_by_user: bool = False
