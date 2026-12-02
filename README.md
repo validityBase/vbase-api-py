@@ -101,12 +101,12 @@ Stamp creation is retried when `idempotent=True` and `idempotency_window` is
 either non-positive (unlimited) or greater than ten seconds. When stamping a
 file, retries also require a path or seekable stream. When retries are enabled,
 the client snapshots the upload bytes and multipart filename once and replays
-both on each attempt; large snapshots spill to a temporary file. Setting
+both on each attempt; large snapshots spill to a temporary file.
 An unmodified `stop=stop_after_attempt(1)` controller sends the upload without
 a snapshot while still running Tenacity hooks. Custom hooks or stop strategies
-retain snapshot protection. Finite-window
-retries stop before the next delay would reach the window. This client-side
-deadline does not guarantee that the server's receipt-age window still covers
+retain snapshot protection. Finite-window retries stop before the next delay
+would reach the window. This client-side deadline does not guarantee that the
+server's receipt-age window still covers
 an earlier submission. A stamp error carrying a commitment receipt is returned
 immediately, without a retry. Non-idempotent stamps are sent once.
 `upload_stamped_file` likewise retries only paths or seekable streams using a

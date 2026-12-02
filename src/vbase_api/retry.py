@@ -11,7 +11,7 @@ try:
     from urllib3.util.ssl_match_hostname import (
         CertificateError as Urllib3CertificateError,
     )
-except ModuleNotFoundError:
+except ImportError:
     from urllib3.packages.ssl_match_hostname import (
         CertificateError as Urllib3CertificateError,
     )

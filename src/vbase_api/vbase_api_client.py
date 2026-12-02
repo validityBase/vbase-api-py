@@ -366,8 +366,8 @@ class VBaseAPIClient:
             return Path(file).name
         return guess_filename(file) or "file"
 
-    def _can_retry_upload(self) -> bool:
-        """Avoid snapshots only for an unmodified one-attempt controller."""
+    def _should_snapshot_upload(self) -> bool:
+        """Snapshot unless a plain one-attempt controller rules out replay."""
         stop = self.retrying.stop
         return not (
             type(stop) is stop_after_attempt
@@ -596,7 +596,7 @@ class VBaseAPIClient:
             if file
             and retry_safe
             and stream_position is not None
-            and self._can_retry_upload()
+            and self._should_snapshot_upload()
             else None
         )
 
@@ -684,7 +684,7 @@ class VBaseAPIClient:
         upload_filename = self._upload_filename(file)
         snapshot = (
             self._snapshot_file(file, stream_position)
-            if retry_safe and self._can_retry_upload()
+            if retry_safe and self._should_snapshot_upload()
             else None
         )
 
