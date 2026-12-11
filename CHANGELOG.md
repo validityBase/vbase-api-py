@@ -12,6 +12,13 @@ for prior changes.
 
 ### Added
 
+- Add configurable Tenacity retries for transient API failures. See the
+  [retry configuration](README.md#retries) for operation-specific behavior.
+- Return uncertain `create_collection` writes without replaying them. Stamp
+  retries preserve receipt-bearing errors and replay a snapshot of file bytes
+  and multipart filename. A plain one-attempt controller with default hooks
+  sends uploads without temporary storage. Eligible retries honor the server's
+  `Retry-After` delay up to five minutes.
 - Expose API error codes, `Retry-After`, and commitment receipts on
   `VBaseAPIError` as keyword-only attributes without changing existing
   exception construction. `Retry-After` is also preserved when the error body
@@ -21,6 +28,9 @@ for prior changes.
 
 - Preserve RFC 9457 error messages and codes on `VBaseAPIError` while
   continuing to support legacy JSON error responses.
+- Wrap exhausted transport failures in `VBaseAPIError`, retaining the Requests
+  exception as `__cause__`; callers handling transport errors should catch the
+  public client exception.
 - Correct the `VBaseAPIClient`, `create_stamp`, and `upload_stamped_file`
   docstrings and examples: call `get_collections`, check `file_object` before
   reading it, state that `create_stamp` takes exactly one content source and
