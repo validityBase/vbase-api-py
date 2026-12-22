@@ -65,7 +65,20 @@ for collection in collections:
     print(f"{collection.name}: {collection.cid}")
 ```
 
-`get_collections()` follows collection pagination links and returns the complete
-list when the API data remains unchanged. Collection listings are not snapshots:
-concurrent stamping, collection changes, or indexing updates can repeat or omit
+### Collection pagination
+
+In `vbase-api` 0.2.0, `get_collections()` returns only the first page. It silently
+omits collections beyond the API's default page limit.
+
+Until the fix is released, use `GET /api/v1/collections` to retrieve the full
+list. Collect the results from each page. If the `Link` response header contains
+`rel="next"`, resolve that URL against the current response URL. Before sending
+your API key, verify that the scheme, host, and port match your API origin.
+Follow the link only if they match. Repeat until there is no next link.
+
+Once the fix is released, upgrade `vbase-api` and keep your existing
+`get_collections()` call. The client follows pagination links automatically.
+
+The list is complete only if the data stays unchanged between requests.
+Concurrent stamping, collection changes, or indexing updates can repeat or omit
 entries even when the reported total does not change.

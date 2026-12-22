@@ -98,8 +98,10 @@ class APIClientTests(unittest.TestCase):
                 user_address="0xabc", is_pinned=False
             )
 
-        self.assertEqual(len(collections), 10001)
-        self.assertEqual(collections[-1].cid, second_page[0]["cid"])
+        self.assertEqual(
+            [collection.cid for collection in collections],
+            [item["cid"] for item in first_page + second_page],
+        )
         self.assertEqual(
             get.call_args_list[0].kwargs,
             {
