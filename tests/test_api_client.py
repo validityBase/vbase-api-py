@@ -34,6 +34,79 @@ class APIClientTests(unittest.TestCase):
         response.headers.update(headers or {})
         return response
 
+    def test_get_user_public_profile(self):
+        address = "0x" + "ab" * 20
+        payload = {
+            "name": "Example User",
+            "last_address": address,
+            "last_is_verified": True,
+        }
+        with patch.object(
+            self.client.session, "get", return_value=self.response(200, payload)
+        ) as get:
+            profile = self.client.get_user(address)
+        self.assertIsInstance(profile, vbase_api.PublicUserProfile)
+        self.assertEqual(vars(profile), payload)
+        get.assert_called_once_with(
+            f"https://example.invalid/api/v1/users/{address}", timeout=7
+        )
+
+    def test_get_user_optional_fields(self):
+        for payload in (
+            {},
+            {"name": None, "last_address": None, "last_is_verified": False},
+        ):
+            with (
+                self.subTest(payload=payload),
+                patch.object(
+                    self.client.session, "get", return_value=self.response(200, payload)
+                ),
+            ):
+                profile = self.client.get_user("0x" + "ab" * 20)
+                self.assertEqual(profile.name, payload.get("name"))
+                self.assertEqual(profile.last_address, payload.get("last_address"))
+                self.assertEqual(
+                    profile.last_is_verified, payload.get("last_is_verified")
+                )
+
+    def test_get_user_errors(self):
+        for status, message in ((400, "Invalid user address"), (404, "User not found")):
+            with (
+                self.subTest(status=status),
+                patch.object(
+                    self.client.session,
+                    "get",
+                    return_value=self.response(status, {"error": message}),
+                ),
+            ):
+                with self.assertRaises(vbase_api.VBaseAPIError) as raised:
+                    self.client.get_user("invalid")
+                self.assertEqual(raised.exception.status_code, status)
+                self.assertEqual(raised.exception.message, message)
+
+    def test_get_current_user_account_settings(self):
+        payload = {
+            "name": "Example User",
+            "email": "example@example.invalid",
+            "persistent_id": "test-id",
+            "description": "Example",
+            "display_timezone": "UTC",
+            "date_joined": "2026-10-26T00:00:00Z",
+            "last_address": "0x" + "ab" * 20,
+            "last_name": "User",
+            "last_is_verified": True,
+            "storage_type": "ipfs",
+        }
+        with patch.object(
+            self.client.session, "get", return_value=self.response(200, payload)
+        ) as get:
+            account = self.client.get_current_user()
+        self.assertIsInstance(account, vbase_api.AccountSettings)
+        self.assertEqual(vars(account), payload)
+        get.assert_called_once_with(
+            "https://example.invalid/api/v1/users/me", timeout=7
+        )
+
     def test_collection_request_and_response(self):
         payload = {
             "id": 1,
