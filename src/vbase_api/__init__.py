@@ -8,6 +8,7 @@ from .vbase_api_models import (
     IdempotentStampResponse,
     VerificationResult,
     AccountSettings,
+    PublicUserProfile,
 )
 
 __all__ = [
@@ -19,4 +20,5 @@ __all__ = [
     "IdempotentStampResponse",
     "VerificationResult",
     "AccountSettings",
+    "PublicUserProfile",
 ]

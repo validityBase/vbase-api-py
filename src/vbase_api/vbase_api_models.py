@@ -193,6 +193,30 @@ class VerificationResult:
 
 
 @dataclass
+class PublicUserProfile:
+    """Public user profile returned by an address lookup.
+
+    Attributes:
+        name: User's display name
+        last_address: Last blockchain address
+        last_is_verified: Whether the last address is verified
+    """
+
+    name: Optional[str] = None
+    last_address: Optional[str] = None
+    last_is_verified: Optional[bool] = None
+
+    @classmethod
+    def from_dict(cls, data: dict) -> 'PublicUserProfile':
+        """Create a public user profile from a dictionary."""
+        return cls(
+            name=data.get('name'),
+            last_address=data.get('last_address'),
+            last_is_verified=data.get('last_is_verified'),
+        )
+
+
+@dataclass
 class AccountSettings:
     """
     User account settings.

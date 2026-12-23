@@ -24,15 +24,24 @@ This repository owns Python client coverage for:
 - `VBaseAPIClient.create_stamp(...)`
 - `VBaseAPIClient.upload_stamped_file(...)`
 - `VBaseAPIClient.verify_stamps(...)` against unstamped and newly stamped CIDs
+- `VBaseAPIClient.get_current_user()` and `VBaseAPIClient.get_user(...)`
 
 `tests/test_app_api_compatibility_e2e.py` is the client-owned compatibility
 check. It calls the live app through the installed Python client and checks
-both an empty verification response and a complete stamp-and-verify cycle.
+an empty verification response, a complete stamp-and-verify cycle, and the
+private account settings and public address lookup responses. The compatibility
+user must have a blockchain address. The test uses that address to look up the
+user's public profile and compares its three public fields with the account
+settings.
+
 The app PR workflow checks out this test from the client repository and runs it
-against the PR's Docker app with the latest published `vbase-api` package. The
+against the PR's Docker app with the pinned published `vbase-api` package. The
 app's daily release workflow runs it against the selected deployed app; its
-production run disables stamp creation and verifies only an unused CID. The
-client's source PR and daily PyPI E2E workflows discover the same test.
+production run disables stamp creation and performs only the unused-CID and
+user profile read checks. The client's source PR and daily PyPI E2E workflows
+discover the same tests. An older published package that cannot parse the
+public profile will fail the user profile test while the verification tests
+still run.
 
 ## Covered Use Cases
 
@@ -120,6 +129,7 @@ rather than the repository checkout.
 | Requirement | Use Case | Test |
 | --- | --- | --- |
 | Python client parses empty and populated app verification responses | App API compatibility | `tests/test_app_api_compatibility_e2e.py` |
+| Python client parses private account settings and the public address lookup response | App API compatibility | `tests/test_app_api_compatibility_e2e.py::AppAPICompatibilityE2ETests.test_user_profiles` |
 | Client-library stamp-time upload preserves downloaded bytes for text and binary files | UC-A | `tests/test_file_integrity_e2e.py::VBaseAPIClientFileIntegrityE2ETests.test_create_stamp_with_storage_preserves_downloaded_file_bytes` |
 | Client-library stamp-time upload returns expected `object_cid` and collection `set_cid` | UC-A | `tests/test_file_integrity_e2e.py::VBaseAPIClientFileIntegrityE2ETests.test_create_stamp_with_storage_preserves_downloaded_file_bytes` |
 | Client-library manual stamped-file upload preserves downloaded bytes for text and binary files | UC-B | `tests/test_file_integrity_e2e.py::VBaseAPIClientFileIntegrityE2ETests.test_upload_stamped_file_preserves_downloaded_file_bytes` |

@@ -20,6 +20,7 @@ from .vbase_api_models import (
     IdempotentStampResponse,
     VerificationResult,
     AccountSettings,
+    PublicUserProfile,
 )
 
 class VBaseAPIError(Exception):
@@ -509,31 +510,34 @@ class VBaseAPIClient:
         result = self._handle_response(response)
         return AccountSettings.from_dict(result)
 
-    def get_user(self, user_address: str) -> AccountSettings:
+    def get_user(self, user_address: str) -> PublicUserProfile:
         """
-        Retrieve user account settings by address.
+        Retrieve a public user profile by blockchain address.
+
+        Address lookups return only the public profile, even for your own
+        address. Use get_current_user() to retrieve private account settings.
 
         Args:
             user_address: The user's blockchain address
-        
+
         Returns:
-            AccountSettings for the specified user
-        
+            PublicUserProfile for the specified user
+
         Raises:
-            VBaseAPIError: If the request fails or user not found
-        
+            VBaseAPIError: If the request fails or the user is not found
+
         Example:
             .. code-block:: python
 
-                user = client.get_user("0x...")
-                print(f"User name: {user.name}")
+                profile = client.get_user("0xabababababababababababababababababababab")
+                print(profile.name, profile.last_address, profile.last_is_verified)
         """
         response = self.session.get(
             self._get_url(f'users/{user_address}'),
             timeout=self.timeout
         )
         result = self._handle_response(response)
-        return AccountSettings.from_dict(result)
+        return PublicUserProfile.from_dict(result)
 
     def close(self):
         """Close the session and cleanup resources."""

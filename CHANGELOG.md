@@ -19,6 +19,10 @@ for prior changes.
 
 ### Fixed
 
+- Fix `get_user()` address lookups to return `PublicUserProfile` with the three
+  public profile fields. `get_current_user()` continues to return private
+  `AccountSettings` (VDT-916).
+
 - Preserve RFC 9457 error messages and codes on `VBaseAPIError` while
   continuing to support legacy JSON error responses.
 - Correct the `VBaseAPIClient`, `create_stamp`, and `upload_stamped_file`

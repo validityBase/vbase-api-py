@@ -70,7 +70,7 @@ Do not restore a local `.github/actions/setup-python-deps` copy. Use `validityBa
 - Runs daily, on pull requests, on pushes to `main`, and on manual
   `workflow_dispatch`.
 - Tests the checked-out source through the reusable live E2E workflow, including
-  the app API verification contract and file integrity.
+  the app API verification and user profile contracts and file integrity.
   Skips forked and Dependabot pull requests because live E2E requires
   repository secrets.
 - The daily schedule runs on the default branch using the UTC cron declared
