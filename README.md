@@ -65,4 +65,51 @@ for collection in collections:
     print(f"{collection.name}: {collection.cid}")
 ```
 
+## Retries
 
+The client retries transient transport failures and HTTP `408`, `429`, `500`,
+`502`, `503`, and `504` responses for read operations and retry-safe writes.
+The default policy makes three attempts with linear delays of two and four
+seconds.
+
+```python
+from tenacity import stop_after_attempt, wait_incrementing
+
+from vbase_api import VBaseAPIClient, default_retrying
+
+client = VBaseAPIClient(
+    api_key="your-bearer-token",
+    retrying=default_retrying().copy(
+        stop=stop_after_attempt(5),
+        wait=wait_incrementing(start=2, increment=2, max=30),
+    ),
+)
+```
+
+The client accepts a standard `tenacity.Retrying` controller. Start with
+`default_retrying()` and use its `copy()` method to override selected Tenacity
+strategies while preserving the default transient-error policy. Set
+`stop=stop_after_attempt(1)` to disable retries. Retryable HTTP statuses can be
+overridden separately with the `retry_status_codes` client argument. The client
+applies those HTTP retries alongside the supplied controller without modifying
+it. HTTP statuses outside that list and non-transient exceptions cannot be made
+retryable by a broad Tenacity predicate. Eligible retries honor a valid
+`Retry-After` as a minimum delay up to five minutes; longer delays return the
+original API error.
+
+Stamp creation is retried when `idempotent=True` and `idempotency_window` is
+either non-positive (unlimited) or greater than ten seconds. When stamping a
+file, retries also require a path or seekable stream. When retries are enabled,
+the client snapshots the upload bytes and multipart filename once and replays
+both on each attempt; large snapshots spill to a temporary file.
+An unmodified `stop=stop_after_attempt(1)` controller sends the upload without
+a snapshot while still running Tenacity hooks. Custom hooks or stop strategies
+retain snapshot protection. Finite-window retries stop before the next delay
+would reach the window. This client-side deadline does not guarantee that the
+server's receipt-age window still covers
+an earlier submission. A stamp error carrying a commitment receipt is returned
+immediately, without a retry. Non-idempotent stamps are sent once.
+`upload_stamped_file` likewise retries only paths or seekable streams using a
+snapshot of the original bytes. `create_collection` is sent once: after a lost
+response, finding a matching collection cannot prove which request created it,
+so the client returns the original error instead of sending another write.
